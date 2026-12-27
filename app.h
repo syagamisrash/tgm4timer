@@ -43,6 +43,7 @@
 #define ID_CHECK_DEBUG 1108
 #define ID_COMBO_RESET_MODE 1201
 #define ID_BUTTON_RESET_BEST 1202
+#define ID_INPUT_SOURCE 1203
 
 typedef struct PointerConfig {
     const wchar_t *modeLabel;
@@ -168,6 +169,9 @@ typedef struct AppState {
     HWND progressCheck;
     HWND debugCheck;
     HWND resetModeCombo;
+    HWND inputSource;
+    bool screenInput;
+    bool autoScreen;
     HWND resetBestButton;
     RunSnapshot history[MAX_HISTORY_COUNT];
     int historyCount;

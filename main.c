@@ -1,4 +1,5 @@
 #include "app.h"
+#include <stdlib.h>
 
 AppState g_app = { 0 };
 
@@ -77,7 +78,7 @@ double current_levels_per_minute(void) {
     }
 
     oldestIndex = g_app.paceSampleStart;
-    if (newestTime <= g_app.paceSamples[oldestIndex].timeMs) {
+    if (newestTime < g_app.paceSamples[oldestIndex].timeMs + 1000) {
         return 0.0;
     }
 
@@ -503,28 +504,33 @@ static void record_new_sections(int currentLevel) {
     }
 
     completedSectionCount = completed_section_count_for_level(currentLevel, config->theoreticalMaxLevel);
-    while (g_app.lastRecordedSection < completedSectionCount - 1) {
-        sectionIndex = g_app.lastRecordedSection + 1;
+    if (completedSectionCount > 0 && g_app.lastRecordedSection < completedSectionCount - 1) {
+        sectionIndex = completedSectionCount - 1;
+        /* Consume each crossing once. Never backfill skipped splits. */
+        g_app.lastRecordedSection = sectionIndex;
+        if (g_app.previousLevel < 0 ||
+            completed_section_count_for_level(g_app.previousLevel, config->theoreticalMaxLevel) != sectionIndex ||
+            currentLevel - g_app.previousLevel > 6) return;
 
         if (sectionIndex >= 0 && sectionIndex < MAX_SECTION_COUNT && g_app.currentGameTimerFrames >= 0 && g_app.runStartGameTimerFrames >= 0) {
             previousFrames = g_app.runStartGameTimerFrames;
-            if (sectionIndex > 0 && g_app.sectionGameTimerFrames[sectionIndex - 1] >= 0) {
+            if (sectionIndex > 0) {
                 previousFrames = g_app.sectionGameTimerFrames[sectionIndex - 1];
             }
+            g_app.sectionGameTimerFrames[sectionIndex] = g_app.currentGameTimerFrames;
+            if (previousFrames < 0) return;
 
             frameDelta = g_app.currentGameTimerFrames - previousFrames;
-            if (frameDelta < 0) {
+            if (config->initialTimerFrames > 0) {
                 frameDelta = -frameDelta;
             }
 
             splitTime = frames_to_seconds(frameDelta);
-            if (splitTime < 2.0) {
-                break;
+            if (splitTime <= 2.0) {
+                return;
             }
 
-            g_app.lastRecordedSection = sectionIndex;
             g_app.sectionTimes[sectionIndex] = splitTime;
-            g_app.sectionGameTimerFrames[sectionIndex] = g_app.currentGameTimerFrames;
             previousBestTime = g_app.bestSectionTimes[sectionIndex];
             g_app.sectionDeltas[sectionIndex] = splitTime - previousBestTime;
 
@@ -536,8 +542,6 @@ static void record_new_sections(int currentLevel) {
             if (sectionIndex + 1 > g_app.sectionCount) {
                 g_app.sectionCount = sectionIndex + 1;
             }
-        } else {
-            break;
         }
     }
 }
@@ -589,8 +593,10 @@ static void update_timer_from_level(int level) {
     }
 
     if (g_app.clearResultsOnLevelAdvance && g_app.previousLevel == 0 && level > 0) {
+        int frames = g_app.currentGameTimerFrames;
         archive_current_results_if_any();
         clear_section_results();
+        g_app.currentGameTimerFrames = frames;
         g_app.lastRecordedSection = -1;
         g_app.clearResultsOnLevelAdvance = false;
         g_app.runStartGameTimerFrames = config->initialTimerFrames;
@@ -633,10 +639,86 @@ static void update_timer_from_level(int level) {
     swprintf(g_app.statusText, ARRAY_COUNT(g_app.statusText), L"%ls tracking (level=%d)", config->modeLabel, level);
 }
 
+#include "screen_ocr.h"
+
+static int pendingLevel = -1, pendingFrames;
+
+static void poll_screen(void) {
+    static int stableSamples;
+    int level = 0, frames = 0;
+    const PointerConfig *mode = current_pointer_config();
+    if (!capture_hud(&level, &frames)) {
+        pendingLevel = -1;
+        g_app.levelReadable = g_app.timerReadable = false;
+        if (g_app.autoScreen && menuCandidate >= 0 && GetTickCount64()-menuSeen < 500)
+            swprintf(g_app.statusText, ARRAY_COUNT(g_app.statusText), L"OCR menu: %ls (waiting for Lv0)", POINTER_CONFIGS[menuCandidate].modeLabel);
+        return;
+    }
+    bool confirmed = level == pendingLevel && abs(frames-pendingFrames) <= 12;
+    pendingLevel = level;
+    pendingFrames = frames;
+    stableSamples = confirmed ? min(stableSamples+1, 5) : 1;
+    if (!confirmed) return;
+    if (g_app.autoScreen && level == 0 && stableSamples == 2) {
+        int index = GetTickCount64()-menuSeen < 5000 ? menuCandidate : -1;
+        if (index >= 0 && POINTER_CONFIGS[index].initialTimerFrames) index = -1;
+        for (int i = 0; i < pointer_config_count(); ++i) {
+            int start = POINTER_CONFIGS[i].initialTimerFrames;
+            if (start && abs(frames-start) <= 60) index = i;
+        }
+        if (index < 0 && menuSeen && GetTickCount64()-menuSeen < 5000) {
+            archive_current_results_if_any();
+            reset_run_preserving_mode();
+            g_app.currentConfigIndex = -1;
+            copy_status_text(L"OCR: unknown mode, select manually in Settings");
+            return;
+        }
+        menuCandidate = -1;
+        menuSeen = 0;
+        if (index >= 0 && index != g_app.currentConfigIndex) {
+            archive_current_results_if_any();
+            reset_run_preserving_mode();
+            g_app.currentConfigIndex = index;
+            g_app.modeDetected = true;
+            load_best_times();
+            load_max_level();
+            mode = current_pointer_config();
+        }
+    }
+    if (!mode || level > mode->theoreticalMaxLevel) return;
+    ULONGLONG elapsed = GetTickCount64() - g_app.lastPollMs;
+    if (level == 0 && g_app.previousLevel != 0 &&
+        abs(frames-mode->initialTimerFrames) > 120) return;
+    if (g_app.timerRunning && (level > 0 || g_app.previousLevel == 0)) {
+        int prior = g_app.currentGameTimerFrames >= 0 ?
+            g_app.currentGameTimerFrames : mode->initialTimerFrames;
+        int advance = mode->initialTimerFrames ? prior-frames : frames-prior;
+        if (advance < 0 || (g_app.currentGameTimerFrames >= 0 &&
+            (ULONGLONG)advance > elapsed*60/1000+10)) return;
+        if (advance > 0 && (ULONGLONG)advance >
+            (GetTickCount64()-g_app.runStartMs)*60/1000+120) return;
+        if (level-g_app.previousLevel > 6+(int)(elapsed/50)) return;
+    }
+    if (g_app.timerRunning && level > 0 &&
+        (level > g_app.previousLevel+6 || level < g_app.previousLevel-1)) {
+        if (stableSamples < 5 || level < g_app.previousLevel) return;
+        /* A gap in capture cannot reliably identify a line clear. */
+        g_app.previousLevel = level;
+    }
+    g_app.lastPollMs = GetTickCount64();
+    g_app.levelReadable = g_app.timerReadable = true;
+    g_app.currentGameTimerFrames = frames;
+    update_timer_from_level(level);
+}
+
 static void poll_target_process(void) {
     int level;
     const PointerConfig *config;
 
+    if (g_app.screenInput) {
+        poll_screen();
+        return;
+    }
     if (!open_target_process()) {
         return;
     }
@@ -680,6 +762,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         return 0;
 
     case WM_COMMAND:
+        if (LOWORD(wParam) == ID_INPUT_SOURCE && HIWORD(wParam) == CBN_SELCHANGE) {
+            int choice = (int)SendMessageW(g_app.inputSource, CB_GETCURSEL, 0, 0);
+            if (choice < 0 || choice > pointer_config_count()+1) return 0;
+            archive_current_results_if_any();
+            reset_run_preserving_mode();
+            pendingLevel = -1;
+            menuCandidate = -1;
+            menuSeen = 0;
+            g_app.autoScreen = choice == pointer_config_count()+1;
+            g_app.currentConfigIndex = g_app.autoScreen ? -1 : choice-1;
+            g_app.screenInput = choice > 0;
+            g_app.modeDetected = g_app.currentConfigIndex >= 0;
+            if (g_app.modeDetected) {
+                load_best_times();
+                load_max_level();
+            }
+            return 0;
+        }
         if (LOWORD(wParam) == ID_BUTTON_SETTINGS) {
             g_app.currentScreen = SCREEN_SETTINGS;
             update_screen_controls();
@@ -765,8 +865,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previousInstance, PWSTR comman
     (void)previousInstance;
     (void)commandLine;
 
+    SetProcessDPIAware();
     g_app.currentConfigIndex = -1;
     g_app.currentScreen = SCREEN_MAIN;
+    g_app.screenInput = true;
+    g_app.autoScreen = true;
     g_app.showColumnGameTime = true;
     g_app.showColumnDelta = true;
     g_app.showColumnSectionTime = true;
@@ -776,7 +879,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previousInstance, PWSTR comman
     g_app.showProgressBar = true;
     reset_timer_state();
     load_pointer_configs();
-    copy_status_text(L"Starting...");
+    copy_status_text(L"OCR: waiting for mode selection and Lv0");
 
     ZeroMemory(&wc, sizeof(wc));
     wc.lpfnWndProc = window_proc;

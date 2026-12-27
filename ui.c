@@ -140,8 +140,11 @@ static void paint_settings_screen(HDC hdc) {
     int y = 48;
     draw_text_line(hdc, &y, L"TGM4 Section Timer - Settings", RGB(240, 240, 240));
     y += 10;
-    draw_text_line(hdc, &y, L"Visible Columns", RGB(255, 230, 160));
-    y += 220;
+    SetTextColor(hdc, RGB(255, 230, 160));
+    TextOutW(hdc, 24, y, L"Visible Columns", 15);
+    TextOutW(hdc, 270, y, L"Input Source", 12);
+    TextOutW(hdc, 270, 158, L"Display Options", 15);
+    y = 308;
     draw_text_line(hdc, &y, L"Reset Best Records", RGB(255, 230, 160));
     draw_text_line(hdc, &y, L"Select a mode and reset best section times to 999.000 s", RGB(200, 220, 255));
 }
@@ -158,6 +161,12 @@ static void draw_debug_text(HDC hdc, int x, int y) {
     (void)x;
 
     draw_text_line(hdc, &y, L"Debug Values", RGB(255, 210, 140));
+    if (g_app.screenInput) {
+        swprintf(line, ARRAY_COUNT(line), L"Screen OCR  Level=%d  Frames=%d  Readable=%d",
+            g_app.currentLevel, g_app.currentGameTimerFrames, g_app.levelReadable);
+        draw_text_line(hdc, &y, line, RGB(200, 220, 255));
+        return;
+    }
     swprintf(line, ARRAY_COUNT(line), L"GameModeValue=%d  Mode=%ls  detected=%d  attached=%d", g_app.cursorValue, config != NULL ? config->modeLabel : L"-", g_app.modeDetected, g_app.attached);
     draw_text_line(hdc, &y, line, RGB(200, 220, 255));
     swprintf(line, ARRAY_COUNT(line), L"CursorYValue=%d  MenuCursorExpected=%d  timerRunning=%d  levelReadable=%d  timerReadable=%d", g_app.cursorYValue, config != NULL ? config->menuCursorPosition : -1, g_app.timerRunning, g_app.levelReadable, g_app.timerReadable);
@@ -280,9 +289,18 @@ void create_settings_screen_controls(HWND hwnd, HINSTANCE instance) {
     g_app.bestCheck = CreateWindowW(L"BUTTON", L"Show Best", WS_CHILD | BS_AUTOCHECKBOX, 24, 200, 220, 24, hwnd, (HMENU)ID_CHECK_BEST, instance, NULL);
     g_app.backColCheck = CreateWindowW(L"BUTTON", L"Show Back", WS_CHILD | BS_AUTOCHECKBOX, 24, 230, 220, 24, hwnd, (HMENU)ID_CHECK_BACKCOL, instance, NULL);
     g_app.tetCheck = CreateWindowW(L"BUTTON", L"Show Tet", WS_CHILD | BS_AUTOCHECKBOX, 24, 260, 220, 24, hwnd, (HMENU)ID_CHECK_TET, instance, NULL);
-    g_app.progressCheck = CreateWindowW(L"BUTTON", L"Show Progress Bar", WS_CHILD | BS_AUTOCHECKBOX, 24, 290, 220, 24, hwnd, (HMENU)ID_CHECK_PROGRESS, instance, NULL);
-    g_app.debugCheck = CreateWindowW(L"BUTTON", L"Show Debug Values", WS_CHILD | BS_AUTOCHECKBOX, 24, 320, 220, 24, hwnd, (HMENU)ID_CHECK_DEBUG, instance, NULL);
+    g_app.progressCheck = CreateWindowW(L"BUTTON", L"Show Progress Bar", WS_CHILD | BS_AUTOCHECKBOX, 270, 188, 260, 24, hwnd, (HMENU)ID_CHECK_PROGRESS, instance, NULL);
+    g_app.debugCheck = CreateWindowW(L"BUTTON", L"Show Debug Values", WS_CHILD | BS_AUTOCHECKBOX, 270, 218, 260, 24, hwnd, (HMENU)ID_CHECK_DEBUG, instance, NULL);
     g_app.resetModeCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 24, 370, 240, 200, hwnd, (HMENU)ID_COMBO_RESET_MODE, instance, NULL);
+    g_app.inputSource = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL, 270, 110, 260, 300, hwnd, (HMENU)ID_INPUT_SOURCE, instance, NULL);
+    SendMessageW(g_app.inputSource, CB_ADDSTRING, 0, (LPARAM)L"Memory (Auto)");
+    for (int i = 0; i < pointer_config_count(); ++i) {
+        wchar_t label[64];
+        swprintf(label, ARRAY_COUNT(label), L"Screen OCR / %ls", POINTER_CONFIGS[i].modeLabel);
+        SendMessageW(g_app.inputSource, CB_ADDSTRING, 0, (LPARAM)label);
+    }
+    SendMessageW(g_app.inputSource, CB_ADDSTRING, 0, (LPARAM)L"Screen OCR (Auto)");
+    SendMessageW(g_app.inputSource, CB_SETCURSEL, g_app.autoScreen ? pointer_config_count()+1 : 0, 0);
     g_app.resetBestButton = CreateWindowW(L"BUTTON", L"Reset Best To 999s", WS_CHILD | BS_PUSHBUTTON, 280, 370, 180, 28, hwnd, (HMENU)ID_BUTTON_RESET_BEST, instance, NULL);
 }
 
@@ -318,6 +336,7 @@ void update_screen_controls(void) {
     if (g_app.progressCheck != NULL) ShowWindow(g_app.progressCheck, showSettings ? SW_SHOW : SW_HIDE);
     if (g_app.debugCheck != NULL) ShowWindow(g_app.debugCheck, showSettings ? SW_SHOW : SW_HIDE);
     if (g_app.resetModeCombo != NULL) ShowWindow(g_app.resetModeCombo, showSettings ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_app.inputSource, showSettings ? SW_SHOW : SW_HIDE);
     if (g_app.resetBestButton != NULL) ShowWindow(g_app.resetBestButton, showSettings ? SW_SHOW : SW_HIDE);
 
     checkboxHwnds[COLUMN_GAME_TIME] = g_app.gameTimeCheck;
@@ -539,6 +558,7 @@ void paint_window(HWND hwnd) {
     }
 
     if (!g_app.modeDetected && snapshot == NULL) {
+        if (g_app.autoScreen) draw_text_line(memoryDc, &y, g_app.statusText, RGB(160,220,255));
         draw_debug_text(memoryDc, 12, y + 8);
         BitBlt(hdc, 0, 0, clientRect.right - clientRect.left, clientRect.bottom - clientRect.top, memoryDc, 0, 0, SRCCOPY);
         SelectObject(memoryDc, oldFont);
