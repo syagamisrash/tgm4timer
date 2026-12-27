@@ -714,7 +714,10 @@ void paint_window(HWND hwnd) {
         }
         if (columnVisible[COLUMN_SECTION_TIME]) {
             if (i < displaySectionCount && (snapshot != NULL ? snapshot->sectionTimes[i] : g_app.sectionTimes[i]) >= 0.0) {
-                format_seconds_as_game_time(line, ARRAY_COUNT(line), snapshot != NULL ? snapshot->sectionTimes[i] : g_app.sectionTimes[i]);
+                const bool *late = snapshot ? snapshot->lateSplit : g_app.lateSplit;
+                int prefix = late[i] || (i > 0 && late[i-1]);
+                if (prefix) line[0] = L'~';
+                format_seconds_as_game_time(line+prefix, ARRAY_COUNT(line)-prefix, snapshot != NULL ? snapshot->sectionTimes[i] : g_app.sectionTimes[i]);
                 draw_table_text(memoryDc, columnX[visibleColumnCount] + 10, rowY, line, RGB(220, 220, 220));
             } else {
                 draw_table_text(memoryDc, columnX[visibleColumnCount] + 10, rowY, L"-", RGB(140, 140, 140));

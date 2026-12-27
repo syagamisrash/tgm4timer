@@ -68,6 +68,7 @@ typedef struct PointerChains {
 } PointerChains;
 
 typedef struct RunSnapshot {
+    bool lateSplit[MAX_SECTION_COUNT];
     bool valid;
     wchar_t modeLabel[32];
     int theoreticalMaxLevel;
@@ -171,6 +172,7 @@ typedef struct AppState {
     HWND resetModeCombo;
     HWND inputSource;
     bool screenInput;
+    bool lateSplit[MAX_SECTION_COUNT];
     bool autoScreen;
     HWND resetBestButton;
     RunSnapshot history[MAX_HISTORY_COUNT];

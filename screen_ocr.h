@@ -15,6 +15,51 @@ static const unsigned short masks[10][19] = {
 #define HUD_W 216
 #define HUD_H 190
 
+/* The neutral gradient inside each digit survives dark scenery. */
+static const unsigned short ink[10][19] = {
+    {0,240,504,1020,924,1804,1806,1806,1806,1806,1806,1806,1806,1804,796,1020,504,240,0},
+    {0,96,240,496,1008,1008,624,112,96,96,96,96,96,96,96,96,96,96,0},
+    {0,240,1016,1020,1948,1820,1820,1564,28,56,120,240,448,896,1792,2044,2044,2044,0},
+    {0,496,1016,2044,1820,1820,1564,28,248,248,60,28,3596,1548,1820,2044,1016,496,0},
+    {0,28,60,60,124,124,252,476,476,924,796,1820,2047,2047,28,28,28,28,0},
+    {0,1020,1020,1020,768,1792,1792,2040,2044,1948,1806,14,14,1806,1820,1020,1016,240,0},
+    {0,240,1016,1020,1948,1820,1792,2040,2044,1948,1820,1804,1806,1804,1820,1020,1016,240,0},
+    {0,2044,2044,2044,28,28,60,56,56,48,112,112,96,224,224,192,448,384,0},
+    {0,496,1016,2044,1820,1564,1564,1852,2040,2040,1852,3612,3596,3596,3612,2044,2040,480,0},
+    {0,240,1016,1020,1950,1806,1806,1806,1806,1950,1022,510,14,1804,796,1020,504,240,0},
+};
+
+static int ink_digit(const DWORD *pixels, int x, int y) {
+    int scores[10];
+    for (int d=0; d<10; ++d) scores[d]=229;
+    for (int dy=-1; dy<=1; ++dy) {
+        for (int dx=-2; dx<=2; ++dx) {
+            unsigned rows[19]={0};
+            for (int j=0; j<19; ++j) {
+                for (int k=-11; k<=11; k+=2) {
+                    DWORD p=pixels[(y+dy-18+2*j)*HUD_W+x+dx+k];
+                    int r=GetBValue(p), g=GetGValue(p), b=GetRValue(p);
+                    rows[j]=rows[j]*2+(r>62 && abs(r-b)<18 && abs(r-g)<18);
+                }
+            }
+            for (int d=0; d<10; ++d) {
+                int score=0;
+                for (int j=0; j<19 && score<scores[d]; ++j) {
+                    unsigned bits=rows[j]^ink[d][j];
+                    while (bits) { bits &= bits-1; ++score; }
+                }
+                scores[d]=min(scores[d],score);
+            }
+        }
+    }
+    int best=0;
+    for (int d=1; d<10; ++d) if (scores[d]<scores[best]) best=d;
+    if (scores[best]>29) return -1;
+    for (int d=0; d<10; ++d)
+        if (d!=best && scores[d]<scores[best]+6) return -1;
+    return best;
+}
+
 static int hud_digit(const DWORD *pixels, int x, int y) {
     int best = 31, result = -1;
     const int dy[] = {0,-1,1,-2,2};
@@ -43,7 +88,7 @@ static int hud_digit(const DWORD *pixels, int x, int y) {
             }
         }
     }
-    return result;
+    return result >= 0 ? result : ink_digit(pixels,x,y);
 }
 
 static bool decode_hud(const DWORD *pixels, int *level, int *frames) {

@@ -135,6 +135,7 @@ static void archive_current_results_if_any(void) {
 
     for (i = 0; i < MAX_SECTION_COUNT; ++i) {
         snapshot.sectionTimes[i] = g_app.sectionTimes[i];
+        snapshot.lateSplit[i] = g_app.lateSplit[i];
         snapshot.sectionDeltas[i] = g_app.sectionDeltas[i];
         snapshot.bestSectionTimes[i] = g_app.bestSectionTimes[i];
         snapshot.sectionGameTimerFrames[i] = g_app.sectionGameTimerFrames[i];
@@ -229,6 +230,7 @@ static void clear_section_results(void) {
 
     for (i = 0; i < MAX_SECTION_COUNT; ++i) {
         g_app.sectionTimes[i] = -1.0;
+        g_app.lateSplit[i] = false;
         g_app.sectionDeltas[i] = 0.0;
         g_app.sectionGameTimerFrames[i] = -1;
         g_app.backstepCounts[i] = 0;
@@ -510,13 +512,15 @@ static void record_new_sections(int currentLevel) {
         g_app.lastRecordedSection = sectionIndex;
         if (g_app.previousLevel < 0 ||
             completed_section_count_for_level(g_app.previousLevel, config->theoreticalMaxLevel) != sectionIndex ||
-            currentLevel - g_app.previousLevel > 6) return;
+            currentLevel - g_app.previousLevel > (g_app.screenInput ? 12 : 6)) return;
 
         if (sectionIndex >= 0 && sectionIndex < MAX_SECTION_COUNT && g_app.currentGameTimerFrames >= 0 && g_app.runStartGameTimerFrames >= 0) {
             previousFrames = g_app.runStartGameTimerFrames;
             if (sectionIndex > 0) {
                 previousFrames = g_app.sectionGameTimerFrames[sectionIndex - 1];
             }
+            bool approximate = g_app.screenInput && currentLevel-g_app.previousLevel > 6;
+            g_app.lateSplit[sectionIndex] = approximate;
             g_app.sectionGameTimerFrames[sectionIndex] = g_app.currentGameTimerFrames;
             if (previousFrames < 0) return;
 
@@ -534,7 +538,8 @@ static void record_new_sections(int currentLevel) {
             previousBestTime = g_app.bestSectionTimes[sectionIndex];
             g_app.sectionDeltas[sectionIndex] = splitTime - previousBestTime;
 
-            if (splitTime < g_app.bestSectionTimes[sectionIndex]) {
+            bool affected = approximate || (sectionIndex > 0 && g_app.lateSplit[sectionIndex-1]);
+            if (!affected && splitTime < g_app.bestSectionTimes[sectionIndex]) {
                 g_app.bestSectionTimes[sectionIndex] = splitTime;
                 save_best_times();
             }
@@ -607,7 +612,8 @@ static void update_timer_from_level(int level) {
         g_app.backstepCounts[currentSectionIndex] += 1;
     }
 
-    if (g_app.previousLevel >= 0 && level >= g_app.previousLevel + 4) {
+    if (g_app.previousLevel >= 0 && level >= g_app.previousLevel + 4 &&
+        (!g_app.screenInput || level <= g_app.previousLevel + 6)) {
         int previousSectionIndex = clamp_section_index_for_level(g_app.previousLevel, config->theoreticalMaxLevel);
         currentSectionIndex = clamp_section_index_for_level(level, config->theoreticalMaxLevel);
         if (currentSectionIndex > previousSectionIndex) {
@@ -702,8 +708,8 @@ static void poll_screen(void) {
     if (g_app.timerRunning && level > 0 &&
         (level > g_app.previousLevel+6 || level < g_app.previousLevel-1)) {
         if (stableSamples < 5 || level < g_app.previousLevel) return;
-        /* A gap in capture cannot reliably identify a line clear. */
-        g_app.previousLevel = level;
+        /* Keep the last confirmed level until the crossing has been processed. */
+        if (level > g_app.previousLevel+12 || elapsed > 3000) g_app.previousLevel = level;
     }
     g_app.lastPollMs = GetTickCount64();
     g_app.levelReadable = g_app.timerReadable = true;
